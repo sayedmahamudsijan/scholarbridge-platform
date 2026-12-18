@@ -33,5 +33,35 @@
         }
       ]
     }
+  ],
+  "rewrites": [
+    {
+      "source": "/admin",
+      "destination": "/admin.html"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "scholarbridge-platform-smsijan09-8714.vercel.app"
+        }
+      ],
+      "destination": "https://scholarbridge-bd.vercel.app/:path*",
+      "permanent": false
+    },
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "scholarbridge-platform.vercel.app"
+        }
+      ],
+      "destination": "https://scholarbridge-bd.vercel.app/:path*",
+      "permanent": false
+    }
   ]
 }
