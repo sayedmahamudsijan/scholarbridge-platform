@@ -71,10 +71,10 @@ module.exports=async function(req,res){
    let b=req.body;if(typeof b==='string')b=JSON.parse(b);if(!b||typeof b!=='object'||Array.isArray(b))bad();
    if(!OWNER_EMAIL||typeof b.email!=='string'||b.email.trim().toLowerCase()!==OWNER_EMAIL)return response(res,403,{error:'Owner sign-in is restricted to the registered owner.'});
    if(action==='owner-code'){
-    await remote('/auth/v1/otp',null,'POST',{email:OWNER_EMAIL,create_user:true});return response(res,200,{ok:true,message:'Check the registered owner inbox.'})
+    try{await remote('/auth/v1/otp?redirect_to='+encodeURIComponent(ORIGIN+'/admin'),null,'POST',{email:OWNER_EMAIL,create_user:true})}catch(e){return response(res,400,{error:'Email request rejected. Check your inbox and spam folder, and wait before requesting another code. If the problem persists, check Supabase Auth email settings.'})}return response(res,200,{ok:true,message:'Email requested. Use the code in the latest message, not a confirmation link.'})
    }
-   if(typeof b.code!=='string'||!/^\\d{6,8}$/.test(b.code))bad();
-   const session=await remote('/auth/v1/verify',null,'POST',{email:OWNER_EMAIL,token:b.code,type:'email'});
+   if(typeof b.code!=='string'||!/^[0-9]{6,8}$/.test(b.code.trim()))return response(res,400,{error:'Enter the numeric code from your latest ScholarBridge email.'});
+   let session;try{session=await remote('/auth/v1/verify',null,'POST',{email:OWNER_EMAIL,token:b.code.trim(),type:'email'})}catch(e){return response(res,400,{error:'The email code could not be verified. Request a fresh code; do not click an old confirmation link.'})}
    const role=await rpc('provision_google_profile',{},session.access_token);
    if(!adminRoles.includes(role))return response(res,403,{error:'Administrator role required.'});
    res.setHeader('Set-Cookie',cookie(ACCESS,session.access_token,Math.min(1800,session.expires_in||1800)));return response(res,200,{ok:true});
