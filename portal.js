@@ -83,9 +83,36 @@ function render(){const view=$('#view');view.replaceChildren();if(!me)return;
   if(data.projects.length){const body=textarea('body');body.maxLength=4000;const ctr=[field('Project',select('projectId',data.projects.map(p=>[p.id,p.title+' ('+p.code+')']))),field('Message',body)];if(me.role!=='client'){const c=input('checkbox','internal',false);c.value='yes';ctr.push(add(elem('label',undefined,'check'),c,elem('span','Internal staff message')))}root.append(form(ctr,'Send message',async f=>{await api('message',{projectId:f.projectId,body:f.body,internal:f.internal==='yes'});await refresh('Message sent.')}))}
   if(!data.messages.length)empty(root,'No messages to display.');for(const m of data.messages)root.append(item(projectName(m.project_id),[m.body,when(m.created_at)],m.internal?'Internal':'Client-visible'));view.append(root);return
  }
- if(active==='Payments'){
-  const root=section('Payment records','Payments, bank verification and refunds remain disabled in the interface until the owner configures real banking and merchant details. Never send money based on a staging record.');
-  if(!data.payments.length)empty(root,'No payment records.');for(const p of data.payments)root.append(item(projectName(p.project_id),[bdt(p.amount_minor),'Refunded: '+bdt(p.refunded_minor),fmt(p.method),when(p.created_at)],p.status));view.append(root);return
+ 
+if(active==='Payments'){
+  const root=section('Payments and bank verification','Bank transfers require verified business banking details. This portal records confirmed transactions; it never sends money or processes a card payment.');
+  const finance=['super_admin','finance'].includes(me.role), bank=data.bankSettings?.[0], instructions=data.bankInstructions?.[0];
+  if(me.role==='super_admin'){
+   const fields=[field('Bank name',textField('bank',bank?.bank_name||'','text',false)),field('Business account holder',textField('holder',bank?.account_name||'','text',false)),field('Business account number',textField('account',bank?.account_number||'','text',false)),field('Branch',textField('branch',bank?.branch||'','text',false)),field('Transfer instructions',textField('notes',bank?.instructions||'','text',false)),checkField('enabled','I have verified these business banking details and authorize showing them to clients with accepted projects.',bank?.enabled===true)];
+   detail(root,'Configure bank transfer',form(fields,'Save bank settings',async f=>{await api('bank-config',{bank:f.bank,holder:f.holder,account:f.account,branch:f.branch,notes:f.notes,enabled:f.enabled==='yes'});await refresh('Bank transfer settings saved.')}));
+  }
+  if(finance)root.append(elem('p',bank?.enabled?'Bank transfers enabled. Verify actual deposits against your bank statement.':'Bank transfer instructions are disabled until the owner configures them.','subtle'));
+  if(me.role==='client'){
+   if(instructions?.enabled){
+    const n=item('Business bank transfer',[instructions.bank_name,instructions.account_name,'Account: '+instructions.account_number,instructions.branch,instructions.instructions],'Owner configured');
+    const open=(data.projects||[]).filter(p=>!['closed','archived','approved'].includes(p.status));
+    if(open.length)detail(n,'Report a completed bank transfer',form([field('Project',select('projectId',open.map(p=>[p.id,p.title]))),field('Amount transferred (BDT)',textField('amount','','number')),field('Bank transaction reference',textField('reference')),field('Transfer date',textField('date','','date'))],'Submit for verification',async f=>{await api('bank-claim',{projectId:f.projectId,amountMinor:Math.round(Number(f.amount)*100),reference:f.reference,date:f.date});await refresh('Transfer claim received; it is not verified yet.')}));
+    root.append(n);
+   }else empty(root,'Bank transfers are not enabled for your account. Do not send money until official instructions appear.');
+  }
+  for(const c of data.bankClaims||[]){
+   const n=item(projectName(c.project_id),[bdt(c.amount_minor),'Reference: '+c.bank_reference,'Transfer date: '+c.transfer_date,c.review_note||''],c.status);
+   if(finance&&c.status==='pending')detail(n,'Review transfer claim',form([field('Decision',select('decision',[['rejected','Reject'],['verified','Verify actual deposit']])),field('Review note / statement reconciliation',textarea('note')),checkField('confirmed','I checked the actual bank statement and confirmed the amount and transaction reference.')],'Record review',async f=>{if(f.decision==='verified'&&!confirm('Record this actual verified deposit?'))return;await api('bank-review',{id:c.id,decision:f.decision,note:f.note,confirmed:f.confirmed==='yes'});await refresh('Bank transfer review recorded.')}));
+   root.append(n);
+  }
+  if(!data.payments?.length)empty(root,'No ledger records.');
+  for(const p of data.payments||[]){
+   const n=item(projectName(p.project_id),[bdt(p.amount_minor),'Refunded: '+bdt(p.refunded_minor),fmt(p.method),when(p.created_at)],p.status);
+   if(finance&&p.method==='bank'&&p.status==='verified'&&Number(p.refunded_minor)<Number(p.amount_minor))detail(n,'Record completed external refund',form([field('Refund amount (BDT)',textField('amount','','number')),field('Actual bank refund reference',textField('reference')),checkField('confirmed','The refund has already been sent externally and reconciled.')],'Record refund',async f=>{if(!confirm('Record an already completed external refund? This does not send funds.'))return;await api('bank-refund',{paymentId:p.id,amountMinor:Math.round(Number(f.amount)*100),reference:f.reference,confirmed:f.confirmed==='yes'});await refresh('Refund recorded and access recalculated.')}));
+   root.append(n);
+  }
+  for(const r of data.bankRefunds||[])root.append(item('Bank refund',[projectName(r.project_id),bdt(r.amount_minor),r.transfer_reference,when(r.created_at)],'Recorded'));
+  view.append(root);return
  }
  if(active==='Accounts'){
   const root=section('Accounts and staff','Staff access is granted only after a verified Google sign-in and TOTP MFA. Invitations here are database invitations, not emailed invitations.');
