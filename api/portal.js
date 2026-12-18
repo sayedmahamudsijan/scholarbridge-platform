@@ -86,6 +86,9 @@ module.exports=async function(req,res){
    const tables={requests:['client_requests','id,client_id,service_id,title,requirements,deadline,status,created_at','created_at.desc'],quotations:['quotations','id,request_id,version,scope,total_minor,currency,milestones,valid_until,estimated_completion,accepted_at','version.desc'],projects:['projects','id,code,title,status,total_minor,currency,milestones,expected_completion','created_at.desc'],sections:['research_sections','id,project_id,title,status,sort_order','sort_order.asc'],messages:['messages','id,project_id,body,internal,created_at,sender_id','created_at.desc'],payments:['payments','id,project_id,amount_minor,refunded_minor,status,method,created_at','created_at.desc'],authors:['project_authors','id,project_id,name,affiliation,contribution,sort_order','sort_order.asc'],files:['project_files','id,project_id,label,version,released,locked,required_pct,scan_state','created_at.desc']};
    if(['admin','super_admin'].includes(me.role))tables.profiles=['profiles','id,email,display_name,active','created_at.desc'];
    if(me.role==='super_admin')tables.audit=['audit_logs','id,actor_role,action,created_at,project_id','created_at.desc'];
+   tables.bankClaims=['bank_payment_claims','id,project_id,amount_minor,bank_reference,transfer_date,status,review_note,created_at,payment_id','created_at.desc'];
+   tables.bankRefunds=['bank_refunds','id,payment_id,project_id,amount_minor,transfer_reference,created_at','created_at.desc'];
+   if(['super_admin','finance'].includes(me.role))tables.bankSettings=['bank_settings','enabled,bank_name,account_name,account_number,branch,instructions',''];
    tables.notifications=['notifications','id,project_id,kind,body,created_at,read_at','created_at.desc'];
    tables.authorRequests=['author_change_requests','id,project_id,details,status,created_at','created_at.desc'];
    tables.reviews=['internal_reviews','id,project_id,reviewer_id,decision,checklist,notes,created_at','created_at.desc'];
@@ -94,6 +97,7 @@ module.exports=async function(req,res){
     tables.website=['website_content','key,value','key.asc'];tables.services=['services','id,title,description,enabled','sort_order.asc'];tables.packages=['service_packages','id,service_id,name,description,min_minor,max_minor,turnaround_days,revisions,published','name.asc'];tables.portfolio=['portfolio_projects','id,public_title,public_abstract,venue,doi_url,published','public_title.asc'];
    }
    const data=Object.fromEntries(await Promise.all(Object.entries(tables).map(async([k,[t,s,o]])=>[k,await read(t,s,token,o)])));
+   if(me.role==='client')data.bankInstructions=await rpc('bank_instructions',{},token);
    if(['super_admin','admin','research_manager'].includes(me.role))data.staff=await rpc('staff_directory',{},token);
    return response(res,200,{me,data})
   }
@@ -164,6 +168,15 @@ module.exports=async function(req,res){
     if(!UUID.test(b.projectId||'')||!str(b.title,3,300)||!str(b.summary,10,4000)||!str(b.consent,5,2000)||(b.doi&&!/^https:\/\/doi\.org\/[^\s]+$/.test(b.doi))||(b.venue&&!str(b.venue,1,300)))bad();name='publish_portfolio';args={pid:b.projectId,headline:b.title,summary:b.summary,venue_name:b.venue||null,doi:b.doi||null,consent:b.consent};break;
    case 'unpublish':
     if(!UUID.test(b.id||''))bad();name='unpublish_portfolio';args={item_id:b.id};break;
+   case 'bank-config':
+    if(typeof b.enabled!=='boolean'||typeof b.bank!=='string'||b.bank.length>150||typeof b.holder!=='string'||b.holder.length>150||typeof b.account!=='string'||b.account.length>120||typeof b.branch!=='string'||b.branch.length>150||typeof b.notes!=='string'||b.notes.length>1000||(b.enabled&&(!str(b.bank,2,150)||!str(b.holder,2,150)||!str(b.account,4,120))))bad();
+    name='configure_bank';args={bank:b.bank,holder:b.holder,account:b.account,branch_name:b.branch,notes:b.notes,enable_flag:b.enabled};break;
+   case 'bank-claim':
+    if(!UUID.test(b.projectId||'')||!Number.isSafeInteger(b.amountMinor)||b.amountMinor<1||!str(b.reference,4,120)||!date(b.date))bad();name='submit_bank_claim';args={pid:b.projectId,amount:b.amountMinor,ref:b.reference,paid_on:b.date};break;
+   case 'bank-review':
+    if(!UUID.test(b.id||'')||!['verified','rejected'].includes(b.decision)||!str(b.note,5,1000)||(b.decision==='verified'&&b.confirmed!==true))bad();name='review_bank_claim';args={cid:b.id,decision:b.decision,note:b.note,confirmed:b.confirmed===true};break;
+   case 'bank-refund':
+    if(!UUID.test(b.paymentId||'')||!Number.isSafeInteger(b.amountMinor)||b.amountMinor<1||!str(b.reference,4,120)||b.confirmed!==true)bad();name='record_bank_refund';args={payid:b.paymentId,amount:b.amountMinor,ref:b.reference,confirmed:true};break;
    default:return response(res,404,{error:'Unknown operation.'})
   }
   const result=await rpc(name,args,token);return response(res,200,{ok:true,result})
