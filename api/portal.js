@@ -36,6 +36,10 @@ module.exports=async function(req,res){
    return response(res,200,{database:true,services:s.length,googleConfigured:google,paymentsEnabled:false,filesEnabled:false});
   }
   if(req.method==='GET'&&action==='services')return response(res,200,await read('services','id,title,description',null,'sort_order.asc'));
+  if(req.method==='GET'&&action==='public-content'){
+   const [website,services,packages,portfolio]=await Promise.all([read('website_content','key,value',null),read('services','id,title,description',null,'sort_order.asc'),read('service_packages','id,service_id,name,description,min_minor,max_minor,turnaround_days,revisions',null),read('portfolio_projects','id,public_title,public_abstract,venue,doi_url',null)]);
+   return response(res,200,{website,services,packages,portfolio})
+  }
   if(req.method==='GET'&&action==='login'){
    const settings=await remote('/auth/v1/settings',null);
    if(settings?.external?.google!==true)return redirect(res,'/portal.html?notice=google');
@@ -63,7 +67,15 @@ module.exports=async function(req,res){
    const tables={requests:['client_requests','id,client_id,service_id,title,requirements,deadline,status,created_at','created_at.desc'],quotations:['quotations','id,request_id,version,scope,total_minor,currency,milestones,valid_until,estimated_completion,accepted_at','version.desc'],projects:['projects','id,code,title,status,total_minor,currency,milestones,expected_completion','created_at.desc'],sections:['research_sections','id,project_id,title,status,sort_order','sort_order.asc'],messages:['messages','id,project_id,body,internal,created_at,sender_id','created_at.desc'],payments:['payments','id,project_id,amount_minor,refunded_minor,status,method,created_at','created_at.desc'],authors:['project_authors','id,project_id,name,affiliation,contribution,sort_order','sort_order.asc'],files:['project_files','id,project_id,label,version,released,locked,required_pct,scan_state','created_at.desc']};
    if(['admin','super_admin'].includes(me.role))tables.profiles=['profiles','id,email,display_name,active','created_at.desc'];
    if(me.role==='super_admin')tables.audit=['audit_logs','id,actor_role,action,created_at,project_id','created_at.desc'];
+   tables.notifications=['notifications','id,project_id,kind,body,created_at,read_at','created_at.desc'];
+   tables.authorRequests=['author_change_requests','id,project_id,details,status,created_at','created_at.desc'];
+   tables.reviews=['internal_reviews','id,project_id,reviewer_id,decision,checklist,notes,created_at','created_at.desc'];
+   tables.feedback=['client_feedback','id,project_id,rating,feedback,created_at','created_at.desc'];
+   if(['admin','super_admin'].includes(me.role)){
+    tables.website=['website_content','key,value','key.asc'];tables.services=['services','id,title,description,enabled','sort_order.asc'];tables.packages=['service_packages','id,service_id,name,description,min_minor,max_minor,turnaround_days,revisions,published','name.asc'];tables.portfolio=['portfolio_projects','id,public_title,public_abstract,venue,doi_url,published','public_title.asc'];
+   }
    const data=Object.fromEntries(await Promise.all(Object.entries(tables).map(async([k,[t,s,o]])=>[k,await read(t,s,token,o)])));
+   if(['super_admin','admin','research_manager'].includes(me.role))data.staff=await rpc('staff_directory',{},token);
    return response(res,200,{me,data})
   }
   if(req.method!=='POST')return response(res,405,{error:'Method not allowed.'});
@@ -104,6 +116,35 @@ module.exports=async function(req,res){
     if(!str(b.email,3,254)||!b.email.includes('@')||!['admin','research_manager','researcher','reviewer','finance','support'].includes(b.role))bad();name='invite_staff';args={em:b.email,requested:b.role};break;
    case 'active':
     if(!UUID.test(b.userId||'')||typeof b.active!=='boolean')bad();name='set_account_active';args={target:b.userId,enabled:b.active};break;
+   case 'decision':
+    if(!UUID.test(b.requestId||'')||!['rejected','needs_information'].includes(b.decision))bad();name='request_decision';args={rid:b.requestId,decision:b.decision};break;
+   case 'assign':
+    if(!UUID.test(b.projectId||'')||!UUID.test(b.userId||'')||!['researcher','reviewer'].includes(b.kind))bad();name='assign_staff';args={pid:b.projectId,uid:b.userId,kind:b.kind};break;
+   case 'author':
+    if(!UUID.test(b.projectId||'')||!str(b.authorName,1,200)||!str(b.credit,3,1000)||!str(b.consent,5,1000)||!Number.isInteger(b.order)||b.order<1||b.order>100||(b.affiliation&&!str(b.affiliation,1,300)))bad();name='record_author';args={pid:b.projectId,author_name:b.authorName,author_affiliation:b.affiliation||null,credit:b.credit,consent:b.consent,author_order:b.order};break;
+   case 'author-correction':
+    if(!UUID.test(b.projectId||'')||!str(b.details,10,3000))bad();name='request_author_correction';args={pid:b.projectId,details:b.details};break;
+   case 'website':
+    if(!['hero_title','hero_subtitle','contact_notice'].includes(b.key)||!str(b.value,1,4000))bad();name='update_website';args={k:b.key,v:b.value};break;
+   case 'service-update':
+    if(!str(b.serviceId,1,100)||!str(b.title,1,150)||!str(b.description,10,1500)||typeof b.enabled!=='boolean')bad();name='update_service';args={sid:b.serviceId,new_title:b.title,new_description:b.description,enabled_flag:b.enabled};break;
+   case 'package':
+    if(!str(b.serviceId,1,100)||!str(b.name,1,100)||!str(b.description,1,1500)||!Number.isSafeInteger(b.min)||!Number.isSafeInteger(b.max)||b.min<1||b.max<b.min||b.max>9000000000000||!Number.isInteger(b.days)||b.days<1||b.days>365||!Number.isInteger(b.revisions)||b.revisions<0||b.revisions>20||typeof b.published!=='boolean')bad();name='create_package';args={sid:b.serviceId,pname:b.name,description_text:b.description,min_amount:b.min,max_amount:b.max,days:b.days,revision_count:b.revisions,publish:b.published};break;
+   case 'notice':
+    if(!UUID.test(b.id||''))bad();name='mark_notice';args={nid:b.id};break;
+   case 'start-review':
+    if(!UUID.test(b.projectId||''))bad();name='start_review';args={pid:b.projectId};break;
+   case 'review':
+    if(!UUID.test(b.projectId||'')||!b.checks||typeof b.checks!=='object'||!['approved','revision_required'].includes(b.decision)||!str(b.notes,1,4000))bad();name='review_project';args={pid:b.projectId,checks:b.checks,decision:b.decision,review_notes:b.notes};break;
+   case 'approve':
+   case 'close':
+    if(!UUID.test(b.projectId||''))bad();name=action==='approve'?'approve_final':'close_project';args={pid:b.projectId};break;
+   case 'feedback':
+    if(!UUID.test(b.projectId||'')||!Number.isInteger(b.stars)||b.stars<1||b.stars>5||!str(b.feedback,1,2000))bad();name='feedback';args={pid:b.projectId,stars:b.stars,body:b.feedback,consent:b.consent===true};break;
+   case 'portfolio':
+    if(!UUID.test(b.projectId||'')||!str(b.title,3,300)||!str(b.summary,10,4000)||!str(b.consent,5,2000)||(b.doi&&!/^https:\/\/doi\.org\/[^\s]+$/.test(b.doi))||(b.venue&&!str(b.venue,1,300)))bad();name='publish_portfolio';args={pid:b.projectId,headline:b.title,summary:b.summary,venue_name:b.venue||null,doi:b.doi||null,consent:b.consent};break;
+   case 'unpublish':
+    if(!UUID.test(b.id||''))bad();name='unpublish_portfolio';args={item_id:b.id};break;
    default:return response(res,404,{error:'Unknown operation.'})
   }
   const result=await rpc(name,args,token);return response(res,200,{ok:true,result})
