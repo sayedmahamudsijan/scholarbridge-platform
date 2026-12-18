@@ -27,7 +27,7 @@ function metric(label,n){return add(elem('div',undefined,'metric'),elem('small',
 function requestName(id){return data.requests?.find(x=>x.id===id)?.title||'Research quotation'}
 function projectName(id){return data.projects?.find(x=>x.id===id)?.title||'Project '+id.slice(0,8)}
 function serviceName(id){return services.find(x=>x.id===id)?.title||id}
-function tabs(){const names=['Overview','Requests','Quotations','Projects','Messages','Payments'];if(me.role==='super_admin'||me.role==='admin')names.push('Accounts');if(me.role==='super_admin')names.push('Audit');if(!names.includes(active))active='Overview';$('#tabs').replaceChildren(...names.map(name=>{const b=btn(name,()=>{active=name;tabs();render()});b.setAttribute('aria-current',String(active===name));return b}))}
+function tabs(){const names=['Overview','Requests','Quotations','Projects','Messages','Payments','Notifications'];if(['admin','super_admin'].includes(me.role))names.push('Website');if(me.role==='super_admin'||me.role==='admin')names.push('Accounts');if(me.role==='super_admin')names.push('Audit');if(!names.includes(active))active='Overview';$('#tabs').replaceChildren(...names.map(name=>{const b=btn(name,()=>{active=name;tabs();render()});b.setAttribute('aria-current',String(active===name));return b}))}
 async function refresh(message){const result=await api('data');me=result.me;data=result.data;tabs();render();if(message)status(message)}
 function render(){const view=$('#view');view.replaceChildren();if(!me)return;
  if(active==='Overview'){
@@ -49,6 +49,7 @@ function render(){const view=$('#view');view.replaceChildren();if(!me)return;
    if(isManager()&&['submitted','quoted','needs_information'].includes(r.status)){
     const scope=textarea('scope');scope.minLength=10;const amount=input('number','amount');amount.min='0.01';amount.step='0.01';amount.max='90000000000';const valid=input('number','validDays');valid.min='1';valid.max='30';valid.value='7';
     const d=elem('details');add(d,elem('summary','Prepare quotation'),form([field('Agreed deliverables and scope',scope),field('Total BDT',amount),field('Estimated completion',input('date','due')),field('Validity (days)',valid)],'Send quotation',async f=>{await api('quote',{requestId:r.id,scope:f.scope,amountMinor:Math.round(Number(f.amount)*100),due:f.due,validDays:Number(f.validDays)});await refresh('Quotation issued.')}));n.append(d)
+    n.append(add(elem('div',undefined,'row'),btn('Request more information',()=>work(async()=>{await api('decision',{requestId:r.id,decision:'needs_information'});await refresh('Request updated.')}),true),btn('Reject request',()=>work(async()=>{if(!confirm('Reject this request?'))return;await api('decision',{requestId:r.id,decision:'rejected'});await refresh('Request rejected.')}),true)));
    }root.append(n)
   }view.append(root);return
  }
@@ -72,6 +73,7 @@ function render(){const view=$('#view');view.replaceChildren();if(!me)return;
    }else empty(n,'Stage visibility is subject to your payment threshold and permissions.');
    const authors=data.authors.filter(a=>a.project_id===p.id);if(authors.length){n.append(elem('h3','Authorship'));authors.forEach(a=>n.append(elem('p',a.name+' · '+(a.affiliation||'')+' · '+(a.contribution||''))))}
    const files=data.files.filter(f=>f.project_id===p.id);if(files.length){n.append(elem('h3','Deliverable records'));files.forEach(f=>n.append(elem('p',f.label+' · Version '+f.version+' · '+f.scan_state+' · '+(f.released&&!f.locked?'Released':'Locked'))))}
+   projectControls(n,p);
    root.append(n)
   }view.append(root);return
  }
@@ -89,8 +91,47 @@ function render(){const view=$('#view');view.replaceChildren();if(!me)return;
   if(me.role==='super_admin'){const email=input('email','email');email.maxLength=254;root.append(form([field('Staff Google email',email),field('Role',select('role',['admin','research_manager','researcher','reviewer','finance','support'].map(r=>[r,fmt(r)])))],'Create staff invitation',async f=>{await api('invite',f);status('Staff invitation saved for seven days.')}))}
   for(const p of data.profiles||[]){const n=item(p.email,[p.display_name||''],p.active?'Active':'Suspended');if(me.role==='super_admin')n.append(btn(p.active?'Suspend':'Restore',()=>work(async()=>{if(!confirm((p.active?'Suspend ':'Restore ')+p.email+'?'))return;await api('active',{userId:p.id,active:!p.active});await refresh('Account status updated.')}),true));root.append(n)}view.append(root);return
  }
+ if(active==='Notifications'){
+  const root=section('Notifications','Project, quotation and assignment updates.');if(!data.notifications?.length)empty(root,'No notifications yet.');for(const n of data.notifications||[]){const card=item(fmt(n.kind),[n.body,when(n.created_at)],n.read_at?'Read':'New');if(!n.read_at)card.append(btn('Mark read',()=>work(async()=>{await api('notice',{id:n.id});await refresh('Notification marked read.')}),true));root.append(card)}view.append(root);return
+ }
+ if(active==='Website'){websiteControls(view);return}
  if(active==='Audit'){const root=section('Audit activity','Latest authorized entries; the underlying ledger is append-only.');if(!data.audit?.length)empty(root,'No audit records.');for(const a of data.audit||[])root.append(item(a.action,[fmt(a.actor_role),when(a.created_at)],'Event '+a.id));view.append(root)}
 }
+
+const reviewKeys=['originality','objectives','literature','research_gap','methodology','statistics','interpretation','writing','citations','formatting','venue_suitability','integrity'];
+function detail(parent,title,contents){const d=elem('details');add(d,elem('summary',title),contents);parent.append(d)}
+function textField(name,value='',type='text',required=true){const n=input(type,name,required);n.value=value;return n}
+function checkField(name,label,checked=false){const c=input('checkbox',name,false);c.value='yes';c.checked=checked;return add(elem('label',undefined,'check'),c,elem('span',label))}
+function projectControls(n,p){
+ if(isManager()&&!['closed','archived'].includes(p.status)){
+  if(data.staff?.length)detail(n,'Assign research team',form([field('Staff member',select('staff',data.staff.map(s=>[s.id,s.email+' · '+fmt(s.role)])))],'Assign',async f=>{const s=data.staff.find(s=>s.id===f.staff);await api('assign',{projectId:p.id,userId:s.id,kind:s.role});await refresh('Research team assignment saved.')}));
+  detail(n,'Record verified authorship',form([field('Author name',textField('authorName')),field('Affiliation (optional)',textField('affiliation','','text',false)),field('Contribution',textarea('credit')),field('Written consent reference (private)',textField('consent')),field('Author order',textField('order',String((data.authors||[]).filter(a=>a.project_id===p.id).length+1),'number'))],'Record author',async f=>{await api('author',{projectId:p.id,...f,order:Number(f.order)});await refresh('Authorship recorded.')}));
+  if(p.status==='in_progress')n.append(btn('Start independent review',()=>work(async()=>{await api('start-review',{projectId:p.id});await refresh('Internal review started.')})));
+  if(p.status==='approved')n.append(btn('Close approved project',()=>work(async()=>{if(!confirm('Close this approved project?'))return;await api('close',{projectId:p.id});await refresh('Project closed.')})));
+ }
+ if(me.role==='reviewer'&&p.status==='internal_review'){
+  const fields=reviewKeys.map(k=>checkField(k,fmt(k)));fields.push(field('Decision',select('decision',[['approved','Approve'],['revision_required','Require revision']])),field('Review notes',textarea('notes')));
+  detail(n,'Independent review checklist',form(fields,'Submit review',async f=>{await api('review',{projectId:p.id,checks:Object.fromEntries(reviewKeys.map(k=>[k,f[k]==='yes'])),decision:f.decision,notes:f.notes});await refresh('Review recorded.')}));
+ }
+ if(me.role==='client'){
+  detail(n,'Request authorship correction',form([field('Correction details',textarea('details'))],'Send correction request',async f=>{await api('author-correction',{projectId:p.id,details:f.details});await refresh('Correction request submitted.')}));
+  if(p.status==='client_review')n.append(btn('Approve final deliverables',()=>work(async()=>{if(!confirm('Confirm final review and approval?'))return;await api('approve',{projectId:p.id});await refresh('Project approved.')})));
+  if(p.status==='closed'&&!data.feedback?.some(f=>f.project_id===p.id))detail(n,'Project feedback',form([field('Rating',select('stars',[[5,'5 — Excellent'],[4,'4 — Good'],[3,'3 — Average'],[2,'2 — Fair'],[1,'1 — Poor']])),field('Feedback',textarea('feedback')),checkField('consent','I consent to consideration of my feedback for publication.')],'Submit feedback',async f=>{await api('feedback',{projectId:p.id,stars:Number(f.stars),feedback:f.feedback,consent:f.consent==='yes'});await refresh('Feedback recorded.')}));
+ }
+ for(const r of (data.authorRequests||[]).filter(r=>r.project_id===p.id))n.append(item('Authorship correction',[r.details,when(r.created_at)],r.status));
+ for(const r of (data.reviews||[]).filter(r=>r.project_id===p.id))n.append(item('Independent review',[r.notes,when(r.created_at)],r.decision));
+ if(['admin','super_admin'].includes(me.role)&&p.status==='closed')detail(n,'Publish consented portfolio entry',form([field('Public title',textField('title')),field('Public summary',textarea('summary')),field('Venue (optional)',textField('venue','','text',false)),field('DOI URL (optional)',textField('doi','','url',false)),field('Written client consent reference',textField('consent'))],'Publish entry',async f=>{if(!confirm('Publish this approved public content?'))return;await api('portfolio',{projectId:p.id,...f});await refresh('Portfolio entry published.')}));
+}
+function websiteControls(view){
+ const root=section('Website content','Edit public copy and service information. Only publish approved, non-confidential business information.');
+ for(const x of data.website||[]){const v=textarea('value');v.value=x.value;detail(root,fmt(x.key),form([field('Public text',v)],'Save copy',async f=>{await api('website',{key:x.key,value:f.value});await refresh('Public copy updated.')}))}
+ for(const s of data.services||[]){const desc=textarea('description');desc.value=s.description;detail(root,s.title,form([field('Title',textField('title',s.title)),field('Description',desc),checkField('enabled','Service visible to visitors',s.enabled)],'Save service',async f=>{await api('service-update',{serviceId:s.id,title:f.title,description:f.description,enabled:f.enabled==='yes'});await refresh('Service updated.')}))}
+ if(data.services?.length)detail(root,'Create a service package',form([field('Service',select('serviceId',data.services.map(s=>[s.id,s.title]))),field('Package name',textField('name')),field('Description',textarea('description')),field('Minimum BDT',textField('min','','number')),field('Maximum BDT',textField('max','','number')),field('Turnaround days',textField('days','','number')),field('Revisions included',textField('revisions','0','number')),checkField('published','Publish this approved pricing range')],'Create package',async f=>{await api('package',{serviceId:f.serviceId,name:f.name,description:f.description,min:Math.round(Number(f.min)*100),max:Math.round(Number(f.max)*100),days:Number(f.days),revisions:Number(f.revisions),published:f.published==='yes'});await refresh('Package saved.')}));
+ for(const p of data.packages||[])root.append(item(p.name,[p.description,bdt(p.min_minor)+' – '+bdt(p.max_minor),p.turnaround_days+' days · '+p.revisions+' revisions'],p.published?'Published':'Draft'));
+ for(const p of data.portfolio||[]){const n=item(p.public_title,[p.public_abstract,p.venue||''],p.published?'Published':'Unpublished');if(p.published)n.append(btn('Unpublish',()=>work(async()=>{if(!confirm('Remove this entry from public view?'))return;await api('unpublish',{id:p.id});await refresh('Entry unpublished.')}),true));root.append(n)}
+ view.append(root)
+}
+
 function setupMfa(){const n=$('#mfa');n.hidden=false;$('#auth').hidden=true;n.replaceChildren(elem('h2','Verify staff identity'),elem('p','TOTP authenticator verification is mandatory for staff.'));const verify=(factorId)=>{const code=input('text','code');code.inputMode='numeric';code.pattern='[0-9]{6}';code.maxLength=6;code.autocomplete='one-time-code';n.append(form([field('Six-digit authenticator code',code)],'Verify and continue',async f=>{await api('mfa-verify',{factorId,code:f.code});await load()}))};
  if(me.factors?.length){for(const f of me.factors)n.append(btn('Use '+f.name,()=>{n.replaceChildren(elem('h2','Verify staff identity'));verify(f.id)}));return}
  n.append(btn('Set up authenticator',()=>work(async()=>{const r=await api('mfa-enroll',{});n.replaceChildren(elem('h2','Set up authenticator'),elem('p','Add a time-based account in your authenticator app using this setup key. Keep it private.'),elem('code',r.secret));verify(r.factorId)})))}
