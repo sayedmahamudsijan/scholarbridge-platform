@@ -2,7 +2,9 @@ const crypto = require('node:crypto');
 const ORIGIN=process.env.SITE_URL;
 const BASE=process.env.SUPABASE_URL;
 const KEY=process.env.SUPABASE_PUBLISHABLE_KEY;
-const ACCESS='__Host-sb_access',VERIFIER='__Host-sb_pkce';
+const OWNER_EMAIL=(process.env.OWNER_LOGIN_EMAIL||'').trim().toLowerCase();
+const adminRoles=['super_admin','admin'];
+const ACCESS='__Host-sb_access',VERIFIER='__Host-sb_pkce',RETURN='__Host-sb_return';
 const cookie=(name,value,age)=>name+'='+encodeURIComponent(value)+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+age;
 const clear=n=>cookie(n,'',0);
 const parse=req=>Object.fromEntries((req.headers.cookie||'').split(';').filter(s=>s.includes('=')).map(s=>{const i=s.indexOf('=');return [s.slice(0,i).trim(),decodeURIComponent(s.slice(i+1))]}));
@@ -32,8 +34,8 @@ module.exports=async function(req,res){
   const c=parse(req),token=c[ACCESS];
   if(req.method==='GET'&&action==='health'){
    const s=await read('services','id,title',null,'sort_order.asc');
-   let google=false;try{const settings=await remote('/auth/v1/settings',null);google=settings?.external?.google===true}catch{}
-   return response(res,200,{database:true,services:s.length,googleConfigured:google,paymentsEnabled:false,filesEnabled:false});
+   let google=false,email=false;try{const settings=await remote('/auth/v1/settings',null);google=settings?.external?.google===true;email=settings?.external?.email===true&&!!OWNER_EMAIL}catch{}
+   return response(res,200,{database:true,services:s.length,googleConfigured:google,ownerEmailConfigured:email,paymentsEnabled:false,filesEnabled:false});
   }
   if(req.method==='GET'&&action==='services')return response(res,200,await read('services','id,title,description',null,'sort_order.asc'));
   if(req.method==='GET'&&action==='public-content'){
@@ -42,28 +44,45 @@ module.exports=async function(req,res){
   }
   if(req.method==='GET'&&action==='login'){
    const settings=await remote('/auth/v1/settings',null);
-   if(settings?.external?.google!==true)return redirect(res,'/portal.html?notice=google');
+   const destination=u.searchParams.get('view')==='admin'?'/admin':'/portal.html';
+   if(settings?.external?.google!==true)return redirect(res,destination+'?notice=google');
    const verifier=crypto.randomBytes(48).toString('base64url'),challenge=crypto.createHash('sha256').update(verifier).digest('base64url');
    const p=new URLSearchParams({provider:'google',redirect_to:ORIGIN+'/api/portal?action=callback',code_challenge:challenge,code_challenge_method:'s256'});
-   res.setHeader('Set-Cookie',cookie(VERIFIER,verifier,600));res.statusCode=303;res.setHeader('Location',BASE+'/auth/v1/authorize?'+p.toString());return res.end()
+   res.setHeader('Set-Cookie',[cookie(VERIFIER,verifier,600),cookie(RETURN,destination,600)]);res.statusCode=303;res.setHeader('Location',BASE+'/auth/v1/authorize?'+p.toString());return res.end()
   }
   if(req.method==='GET'&&action==='callback'){
+   const destination=c[RETURN]==='/admin'?'/admin':'/portal.html';
    try{
     const code=u.searchParams.get('code');
     if(!code||!c[VERIFIER])throw Error('Missing authorization code');
     const session=await remote('/auth/v1/token?grant_type=pkce',null,'POST',{auth_code:code,code_verifier:c[VERIFIER]});
     await rpc('provision_google_profile',{},session.access_token);
-    res.setHeader('Set-Cookie',[clear(VERIFIER),cookie(ACCESS,session.access_token,Math.min(1800,session.expires_in||1800))]);
-    return redirect(res,'/portal.html')
-   }catch{res.setHeader('Set-Cookie',[clear(VERIFIER),clear(ACCESS)]);return redirect(res,'/portal.html?notice=auth')}
+    res.setHeader('Set-Cookie',[clear(VERIFIER),clear(RETURN),cookie(ACCESS,session.access_token,Math.min(1800,session.expires_in||1800))]);
+    return redirect(res,destination)
+   }catch{res.setHeader('Set-Cookie',[clear(VERIFIER),clear(RETURN),clear(ACCESS)]);return redirect(res,destination+'?notice=auth')}
   }
   if(req.method==='GET'&&action==='state'){
    if(!token)return response(res,200,{authenticated:false});
    try{return response(res,200,await state(token))}catch{res.setHeader('Set-Cookie',clear(ACCESS));return response(res,200,{authenticated:false})}
   }
+  if(req.method==='POST'&&['owner-code','owner-verify'].includes(action)){
+   if(req.headers.origin!==ORIGIN||!String(req.headers['content-type']||'').startsWith('application/json'))return response(res,403,{error:'Invalid request origin.'});
+   if(Number(req.headers['content-length']||0)>2000)return response(res,413,{error:'Request too large.'});
+   let b=req.body;if(typeof b==='string')b=JSON.parse(b);if(!b||typeof b!=='object'||Array.isArray(b))bad();
+   if(!OWNER_EMAIL||typeof b.email!=='string'||b.email.trim().toLowerCase()!==OWNER_EMAIL)return response(res,403,{error:'Owner sign-in is restricted to the registered owner.'});
+   if(action==='owner-code'){
+    await remote('/auth/v1/otp',null,'POST',{email:OWNER_EMAIL,create_user:true});return response(res,200,{ok:true,message:'Check the registered owner inbox.'})
+   }
+   if(typeof b.code!=='string'||!/^\\d{6,8}$/.test(b.code))bad();
+   const session=await remote('/auth/v1/verify',null,'POST',{email:OWNER_EMAIL,token:b.code,type:'email'});
+   const role=await rpc('provision_google_profile',{},session.access_token);
+   if(!adminRoles.includes(role))return response(res,403,{error:'Administrator role required.'});
+   res.setHeader('Set-Cookie',cookie(ACCESS,session.access_token,Math.min(1800,session.expires_in||1800)));return response(res,200,{ok:true});
+  }
   if(!token)return response(res,401,{error:'Sign in required.'});
-  if(req.method==='GET'&&action==='data'){
+  if(req.method==='GET'&&(action==='data'||action==='admin-data')){
    const me=await state(token);if(me.mfaRequired)return response(res,403,{error:'Complete staff MFA.'});
+   if(action==='admin-data'&&!adminRoles.includes(me.role))return response(res,403,{error:'Administrator role required.'});
    const tables={requests:['client_requests','id,client_id,service_id,title,requirements,deadline,status,created_at','created_at.desc'],quotations:['quotations','id,request_id,version,scope,total_minor,currency,milestones,valid_until,estimated_completion,accepted_at','version.desc'],projects:['projects','id,code,title,status,total_minor,currency,milestones,expected_completion','created_at.desc'],sections:['research_sections','id,project_id,title,status,sort_order','sort_order.asc'],messages:['messages','id,project_id,body,internal,created_at,sender_id','created_at.desc'],payments:['payments','id,project_id,amount_minor,refunded_minor,status,method,created_at','created_at.desc'],authors:['project_authors','id,project_id,name,affiliation,contribution,sort_order','sort_order.asc'],files:['project_files','id,project_id,label,version,released,locked,required_pct,scan_state','created_at.desc']};
    if(['admin','super_admin'].includes(me.role))tables.profiles=['profiles','id,email,display_name,active','created_at.desc'];
    if(me.role==='super_admin')tables.audit=['audit_logs','id,actor_role,action,created_at,project_id','created_at.desc'];
